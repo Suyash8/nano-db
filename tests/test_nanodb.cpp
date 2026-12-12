@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <gtest/gtest.h>
 #include <string>
 
@@ -32,11 +33,14 @@ TEST(NanoDB, SaveAndLoad) {
     db1.insert(1001, 11.0);
     db1.insert(1002, 12.0);
 
-    std::string filename = "test_db.nano";
+    std::string filename =
+        (std::filesystem::temp_directory_path() / "nanodb_test_save_load.nano").string();
+    std::filesystem::remove(filename);
     db1.save(filename);
 
     NanoDB db2;
     db2.load(filename);
+    std::filesystem::remove(filename);
 
     auto queryResult = db2.query(1000, 1002);
 
