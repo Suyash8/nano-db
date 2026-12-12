@@ -6,41 +6,45 @@
 
 class TimestampCompressor {
     BitWriter& writer_;
-    int64_t prev_timestamp_;
-    int64_t prev_delta_;
+    uint64_t prev_timestamp_;
+    uint64_t prev_delta_;
     bool first_;
 
 public:
-    TimestampCompressor(BitWriter& writer) : writer_(writer), prev_timestamp_(0), prev_delta_(0), first_(true) {}
+    TimestampCompressor(BitWriter& writer)
+        : writer_(writer), prev_timestamp_(0), prev_delta_(0), first_(true) {}
 
     void addTimestamp(int64_t timestamp) {
+        uint64_t ts_u = static_cast<uint64_t>(timestamp);
+
         if (first_) {
-            writer_.writeBits(timestamp, 64);
-            prev_timestamp_ = timestamp;
+            writer_.writeBits(ts_u, 64);
+            prev_timestamp_ = ts_u;
             first_ = false;
             return;
         }
 
-        int64_t delta = timestamp - prev_timestamp_;
-        int64_t dod = delta - prev_delta_;
+        uint64_t delta_u = ts_u - prev_timestamp_;
+        uint64_t dod_u = delta_u - prev_delta_;
+        int64_t dod = static_cast<int64_t>(dod_u);
 
         if (dod == 0) {
             writer_.writeBit(0);
-        } else if (dod >= -63 && dod <= 64) {
+        } else if (dod >= -64 && dod <= 63) {          // 7-bit two's complement
             writer_.writeBits(0b10, 2);
-            writer_.writeBits(dod, 7);
-        } else if (dod >= -255 && dod <= 256) {
+            writer_.writeBits(dod_u, 7);
+        } else if (dod >= -256 && dod <= 255) {        // 9-bit two's complement
             writer_.writeBits(0b110, 3);
-            writer_.writeBits(dod, 9);
-        } else if (dod >= -2047 && dod <= 2048) {
+            writer_.writeBits(dod_u, 9);
+        } else if (dod >= -2048 && dod <= 2047) {      // 12-bit two's complement
             writer_.writeBits(0b1110, 4);
-            writer_.writeBits(dod, 12);
-        } else {
+            writer_.writeBits(dod_u, 12);
+        } else {                                       // full-width 64-bit escape
             writer_.writeBits(0b1111, 4);
-            writer_.writeBits(dod, 32);
+            writer_.writeBits(dod_u, 64);
         }
 
-        prev_timestamp_ = timestamp;
-        prev_delta_ = delta;
+        prev_timestamp_ = ts_u;
+        prev_delta_ = delta_u;
     }
 };

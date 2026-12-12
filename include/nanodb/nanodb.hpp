@@ -69,7 +69,7 @@ public:
 
         std::ofstream file(filename, std::ios::binary);
 
-        file.write("NANO", 4);
+        file.write("NANO2", 5);
 
         size_t size = blocks_.size();
         file.write(reinterpret_cast<const char*>(&size), sizeof(size));
@@ -98,9 +98,11 @@ public:
 
         if (!file.is_open()) throw std::runtime_error("Could not open file");
 
-        char magic[4];
-        file.read(magic, 4);
-        if (std::string(magic, 4) != "NANO") throw std::runtime_error("Invalid file format");
+        char magic[5];
+        file.read(magic, 5);
+        if (!file || std::string(magic, 5) != "NANO2") {
+            throw std::runtime_error("Invalid or unsupported file format");
+        }
 
         size_t count;
         file.read(reinterpret_cast<char*>(&count), sizeof(count));

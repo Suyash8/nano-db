@@ -41,6 +41,7 @@ add_executable(nanodb_tests
     tests/test_timestamp_compression.cpp
     tests/test_timestamp_decompression.cpp
     tests/test_value_compression.cpp
+    tests/test_codec_roundtrip.cpp
     tests/test_time_series_block.cpp
     tests/test_nanodb.cpp
 )
