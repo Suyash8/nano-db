@@ -29,6 +29,11 @@ jobs:
             cpp_compiler: g++
             build_type: Debug
             cxx_flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+          - name: Ubuntu GCC TSan
+            c_compiler: gcc
+            cpp_compiler: g++
+            build_type: Debug
+            cxx_flags: "-fsanitize=thread -g -O1"
 
     steps:
       - uses: actions/checkout@v4

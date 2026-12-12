@@ -44,6 +44,7 @@ add_executable(nanodb_tests
     tests/test_codec_roundtrip.cpp
     tests/test_time_series_block.cpp
     tests/test_nanodb.cpp
+    tests/test_concurrency.cpp
 )
 target_include_directories(nanodb_tests PRIVATE include)
 target_link_libraries(nanodb_tests PRIVATE gtest_main Threads::Threads)

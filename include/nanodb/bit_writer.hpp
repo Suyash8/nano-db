@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 class BitWriter {
@@ -13,7 +14,7 @@ public:
     BitWriter() : scratch_(0), bit_count_(0) {}
 
     void writeBit(bool bit) {
-        if (bit) scratch_ |= (1 << (7 - bit_count_));
+        if (bit) scratch_ |= static_cast<uint8_t>(1u << (7 - bit_count_));
         bit_count_++;
 
         if (bit_count_ == 8) {
@@ -25,7 +26,7 @@ public:
 
     void writeBits(uint64_t value, int num_bits) {
         for (int i = num_bits - 1; i >= 0; --i)
-            writeBit((value >> i) & 1);
+            writeBit((value >> i) & 1u);
     }
 
     void flush() {
@@ -36,6 +37,21 @@ public:
         }
     }
 
+    std::vector<uint8_t> snapshot() const {
+        std::vector<uint8_t> out = buffer_;
+        if (bit_count_ > 0) out.push_back(scratch_);
+        return out;
+    }
+
+    size_t snapshotSize() const {
+        return buffer_.size() + (bit_count_ > 0 ? 1u : 0u);
+    }
+
     const std::vector<uint8_t>& getData() const { return buffer_; }
-    void setData(std::vector<uint8_t> d) { buffer_ = d; }
+
+    void setData(std::vector<uint8_t> d) {
+        buffer_ = std::move(d);
+        scratch_ = 0;
+        bit_count_ = 0;
+    }
 };
