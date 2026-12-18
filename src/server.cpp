@@ -1,135 +1,79 @@
-#include <cerrno>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdint>
 #include <cstdlib>
-#include <cstring>
-#include <functional>
 #include <iostream>
 #include <string>
 #include <thread>
 
-// Platform-specific includes
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
-
-// Helper to close socket on Windows
-#define CLOSE_SOCKET(s) closesocket(s)
-
-// Check if socket is valid
-#define IS_VALID_SOCKET(s) (s != INVALID_SOCKET)
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-// Helper to close socket on Linux/Mac
-#define CLOSE_SOCKET(s) close(s)
-
-// Check if socket is valid
-#define IS_VALID_SOCKET(s) (s >= 0)
-
-// Map Windows types to standard types
-#define SOCKET int
-#define INVALID_SOCKET -1
-#define SOCKET_ERROR -1
-#endif
-
 #include "nanodb/command_dispatcher.hpp"
 #include "nanodb/nanodb.hpp"
+#include "nanodb/tcp_server.hpp"
 
-SOCKET setupServer(int port) {
-#ifdef _WIN32
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        std::cerr << "WSAStartup failed: " << WSAGetLastError() << std::endl;
-        exit(1);
-    }
-#endif
+namespace {
+std::atomic<bool> g_stop_requested{false};
 
-    SOCKET server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (!IS_VALID_SOCKET(server_fd)) {
-        std::cerr << "Socket creation failed: " << (IS_VALID_SOCKET(server_fd) ? 0 : errno) << std::endl;
-        exit(1);
-    }
-
-    int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
-
-    // 4. Bind
-    struct sockaddr_in address;
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = INADDR_ANY; // Listen on 0.0.0.0 (All interfaces)
-    address.sin_port = htons(port);       // Host to Network Short
-
-    if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) == SOCKET_ERROR) {
-        std::cerr << "Bind failed" << std::endl;
-        CLOSE_SOCKET(server_fd);
-        exit(1);
-    }
-
-    // 5. Listen
-    // Backlog of 3 connections
-    if (listen(server_fd, 3) == SOCKET_ERROR) {
-        std::cerr << "Listen failed" << std::endl;
-        CLOSE_SOCKET(server_fd);
-        exit(1);
-    }
-
-    std::cout << "Server listening on port " << port << "..." << std::endl;
-    return server_fd;
+void handleSignal(int) {
+    g_stop_requested.store(true, std::memory_order_release);
 }
 
-void handleClient(SOCKET client_socket, struct sockaddr_in client_address, CommandDispatcher& dispatcher) {
-    while (true) {
-        char buffer[1024];
-        memset(buffer, 0, sizeof(buffer));
+void printUsage(const char* prog) {
+    std::cout << "Usage: " << prog << " [--port <port>] [--max-clients <n>]\n"
+              << "  --port <port>         TCP port to listen on (default: 8080)\n"
+              << "  --max-clients <n>     Max concurrent client connections (default: 16)\n";
+}
+}  // namespace
 
-        int bytes_read = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+int main(int argc, char* argv[]) {
+    uint16_t port = 8080;
+    size_t max_clients = 16;
 
-        if (bytes_read <= 0) break;
-
-        std::string request(buffer, bytes_read);
-        std::string response = dispatcher.dispatch(request);
-        response += "\n";
-
-        send(client_socket, response.c_str(), response.size(), 0);
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h") {
+            printUsage(argv[0]);
+            return 0;
+        } else if (arg == "--port" && i + 1 < argc) {
+            long p = std::strtol(argv[++i], nullptr, 10);
+            if (p < 0 || p > 65535) {
+                std::cerr << "Invalid port: " << p << "\n";
+                return 1;
+            }
+            port = static_cast<uint16_t>(p);
+        } else if (arg == "--max-clients" && i + 1 < argc) {
+            long n = std::strtol(argv[++i], nullptr, 10);
+            if (n <= 0 || n > 4096) {
+                std::cerr << "Invalid max-clients: " << n << "\n";
+                return 1;
+            }
+            max_clients = static_cast<size_t>(n);
+        } else {
+            std::cerr << "Unknown or incomplete option: " << arg << "\n";
+            printUsage(argv[0]);
+            return 1;
+        }
     }
 
-    CLOSE_SOCKET(client_socket);
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
 
-    std::cout << "Connection closed from " << inet_ntoa(client_address.sin_addr) << ":" << ntohs(client_address.sin_port) << std::endl;
-}
+    try {
+        NanoDB db;
+        CommandDispatcher dispatcher(db);
+        TcpServer server(dispatcher, port, max_clients);
+        server.start();
 
-int main() {
-    NanoDB db;
-    CommandDispatcher dispatcher(db);
-
-    SOCKET server_socket = setupServer(8080);
-
-    while (true) {
-        struct sockaddr_in client_address;
-        socklen_t client_len = sizeof(client_address);
-
-        std::cout << "Waiting for connection..." << std::endl;
-
-        SOCKET client_socket = accept(server_socket, (struct sockaddr*)&client_address, &client_len);
-
-        if (!IS_VALID_SOCKET(client_socket)) {
-            std::cerr << "Accept failed" << std::endl;
-            continue; // Try accepting the next connection
+        while (!g_stop_requested.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
-        std::cout << "Connection accepted from " << inet_ntoa(client_address.sin_addr) << ":" << ntohs(client_address.sin_port) << std::endl;
-
-        std::thread client_thread(handleClient, client_socket, client_address, std::ref(dispatcher));
-        client_thread.detach();
+        std::cout << "\nShutting down NanoDB server..." << std::endl;
+        server.stop();
+    } catch (const std::exception& e) {
+        std::cerr << "Server error: " << e.what() << "\n";
+        return 1;
     }
 
-    // Cleanup
-    CLOSE_SOCKET(server_socket);
-#ifdef _WIN32
-    WSACleanup();
-#endif
     return 0;
 }

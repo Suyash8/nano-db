@@ -1,37 +1,76 @@
 import socket
 
 
+class NanoDBError(RuntimeError):
+    """Raised when the NanoDB server returns an ERR response or closes unexpectedly."""
+
+
 class NanoDBClient:
-    def __init__(self, host='127.0.0.1', port=8080) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 8080, timeout: float = 5.0) -> None:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
         self.sock.connect((host, port))
+        self._reader = self.sock.makefile("r", encoding="utf-8", newline="\n")
 
-    def _send_command(self, cmd_str: str):
-        cmd_str += "\n"
-        self.sock.sendall(cmd_str.encode('utf-8'))
-        response = self.sock.recv(4096).decode('utf-8')
-        return response
+    def _readline(self) -> str:
+        line = self._reader.readline()
+        if not line:
+            raise NanoDBError("Connection closed by server")
+        return line.rstrip("\r\n")
 
-    def insert(self, ts: int, val: float):
-        response = self._send_command(f"insert {ts} {val}")
+    def _send_line(self, cmd_str: str) -> str:
+        self.sock.sendall((cmd_str + "\n").encode("utf-8"))
+        return self._readline()
 
-        if response == "OK\n":
+    def insert(self, ts: int, val: float) -> bool:
+        response = self._send_line(f"insert {ts} {val!r}")
+        if response == "OK":
             return True
+        if response.startswith("ERR "):
+            raise NanoDBError(response[4:])
         return False
 
-    def query(self, start: int, end: int):
-        response = self._send_command(f"query {start} {end}")
+    def query(self, start: int, end: int) -> list[tuple[int, float]]:
+        header = self._send_line(f"query {start} {end}")
+        if header.startswith("ERR "):
+            raise NanoDBError(header[4:])
+        if not header.startswith("RESULT "):
+            raise NanoDBError(f"Unexpected query response header: {header!r}")
 
-        if response == "(no results)":
-            return []
+        count = int(header.split(" ", 1)[1])
+        results: list[tuple[int, float]] = []
+        for _ in range(count):
+            row = self._readline()
+            ts_str, val_str = row.split(": ", 1)
+            results.append((int(ts_str), float(val_str)))
+        return results
 
-        res_list: list[tuple[int, float]] = []
+    def save(self, filename: str) -> bool:
+        response = self._send_line(f"save {filename}")
+        if response == "OK":
+            return True
+        raise NanoDBError(response)
 
-        for line in response.split("\n")[:-2]:
-            first, second = line.split(": ")
-            res_list.append((int(first), float(second)))
+    def load(self, filename: str) -> bool:
+        response = self._send_line(f"load {filename}")
+        if response == "OK":
+            return True
+        raise NanoDBError(response)
 
-        return res_list
+    def stats(self) -> str:
+        return self._send_line("stats")
 
-    def close(self):
-        self.sock.close()
+    def close(self) -> None:
+        try:
+            self._send_line("quit")
+        except OSError:
+            pass
+        finally:
+            self._reader.close()
+            self.sock.close()
+
+    def __enter__(self) -> "NanoDBClient":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
