@@ -1,202 +1,133 @@
 # NanoDB
 
-<p align="center">
-  <img src="https://img.shields.io/badge/C++-20-blue?style=for-the-badge&logo=c%2B%2B" />
-  <img src="https://img.shields.io/badge/CMake-Build-green?style=for-the-badge&logo=cmake" />
-  <img src="https://img.shields.io/badge/GoogleTest-Unit%20Tests-red?style=for-the-badge&logo=google" />
-  <img src="https://img.shields.io/badge/Database-Time--Series-grey?style=for-the-badge" />
-  <img src="https://img.shields.io/badge/Compression-Bit--Packed-lightgrey?style=for-the-badge" />
-</p>
+[![CI](https://github.com/Suyash8/nano-db/actions/workflows/ci.yml/badge.svg)](https://github.com/Suyash8/nano-db/actions/workflows/ci.yml)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
+![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
-<!-- <p align="center">
-  <img src="https://img.shields.io/github/languages/top/Suyash8/nano-db" />
-  <img src="https://img.shields.io/github/stars/Suyash8/nano-db" />
-  <img src="https://img.shields.io/github/last-commit/Suyash8/nano-db" />
-</p> -->
+NanoDB is an in-memory C++20 time-series storage engine and header-only library that bit-packs `(int64_t timestamp, double value)` points using delta-of-delta timestamps and Gorilla-style XOR value compression, exposed through a C++ API, CLI shell, framed TCP server, and Python client.
 
-NanoDB is a small time-series database written in C++20.
-It stores timestamp/value points in compressed blocks and serves them through a CLI shell or a TCP server.
-The project exists to test practical time-series compression and query performance in a simple codebase.
+## Measured Performance
 
-## Overview
+Reproducible seeded benchmarks (1,000,000 points/shape, `--seed 42`, Release `-O3 -DNDEBUG`, AMD Ryzen 5 5600H, GCC 16.2.1; full output in [benchmarks/RESULTS.md](benchmarks/RESULTS.md)):
 
-The database accepts points as `(timestamp, double value)` pairs.
-Data is appended to in-memory blocks, compressed bit-by-bit, and queried by time range.
+| Shape | Bytes / Point | Compression (vs 16 B raw) | Insert Throughput | 100-pt Query p50 | 100-pt Query p99 |
+|---|---:|---:|---:|---:|---:|
+| `smooth` (sine, amp 10) | 6.74 B | **2.37x** | 1.42M ops/sec | 113.24 us | 203.11 us |
+| `walk` (random walk) | 6.56 B | **2.44x** | 1.42M ops/sec | 110.50 us | 203.52 us |
+| `uniform` (random ±1e9) | 8.39 B | **1.91x** | 1.15M ops/sec | 142.16 us | 253.57 us |
 
-This project is intentionally narrow in scope:
-- One data model (time-series points)
-- One main query type (range query)
-- One file format for save/load
+> Uniform random doubles are themselves incompressible (~8.25 B/value); the 1.91x overall ratio on `uniform` comes from delta-of-delta timestamp compression (~0.14 B/timestamp).
 
-The goal is clarity and speed in the hot path, not feature completeness.
+## Build & Test
 
-## Architecture / Design
-
-At a high level, the system has three layers:
-
-1. Storage and compression layer
-- `BitWriter` and `BitReader` handle packed bit I/O.
-- `TimestampCompressor` / `TimestampDecompressor` implement delta-of-delta encoding.
-- `ValueCompressor` / `ValueDecompressor` implement Gorilla-style XOR encoding for doubles.
-
-2. Block layer
-- `TimeSeriesBlock` owns compressed bytes plus metadata (`start_time`, `end_time`, count).
-- `BlockIterator` streams decompressed points from a block.
-
-3. Database and interfaces
-- `NanoDB` manages a vector of blocks and supports insert/query/save/load.
-- `CommandDispatcher` maps text commands to database operations.
-- `nanodb_shell` provides local interactive access.
-- `nanodb_server` exposes the same commands over TCP.
-
-Concurrency model:
-- `NanoDB` uses `std::shared_mutex`.
-- Writes take an exclusive lock.
-- Queries take a shared lock.
-
-## Key Features
-
-- Bit-packed storage for compressed block payloads.
-- Timestamp compression with delta-of-delta encoding.
-- Floating-point compression using XOR and meaningful-bit windows.
-- Block-level metadata to skip irrelevant blocks during range queries.
-- Binary save/load format (`NANO` magic + per-block payloads).
-- Command-based shell and TCP server using the same dispatcher.
-- Unit tests for bit I/O, compressors/decompressors, blocks, and database behavior.
-
-## How It Works
-
-### Insert path
-
-1. `insert(ts, value)` acquires a write lock.
-2. If the current block is full, it is closed and a new block is created.
-3. Timestamp and value are encoded into the active block bitstream.
-4. Block metadata is updated (`start_time`, `end_time`, count).
-
-### Query path
-
-1. `query(start, end)` acquires a shared lock.
-2. It uses `std::lower_bound` on block metadata to find the first potentially relevant block.
-3. Each relevant block is decompressed through `BlockIterator`.
-4. Points are filtered by time range and returned.
-
-### Save/load
-
-- Save writes:
-  - 4-byte magic (`NANO`)
-  - block count
-  - per-block metadata and compressed byte payload
-- Load validates the magic header, clears existing blocks, then reconstructs blocks from file data.
-
-### Compression choices and tradeoffs
-
-- Delta-of-delta works well for regular sampling intervals.
-- XOR compression works well when adjacent values are close in binary representation.
-- Data is kept in memory; this keeps code simple and fast for this project size, but it is not designed as a full persistent engine.
-
-## Tech Stack
-
-- Language: C++20
-- Build system: CMake (3.15+)
-- Testing: GoogleTest (via CMake FetchContent)
-- Client example: Python 3 (socket-based)
-
-## Setup & Running Instructions
-
-### Prerequisites
-
-- CMake 3.15+
-- C++20 compiler (`g++` or `clang++`)
-- Python 3 (optional, for client script)
-
-### Build
+**Prerequisites:** CMake 3.15+, a C++20 compiler (`g++` or `clang++`), and Python 3 (optional, for the client script).
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-### Run tests
-
-```bash
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+./build/nanodb_benchmark --bench --points 1000000 --shape smooth
 ```
 
-You can also run the test executable directly:
+## Example Usage
 
-```bash
-./build/nanodb_tests
-```
-
-### Run shell
+### CLI Shell
 
 ```bash
 ./build/nanodb_shell
 ```
 
-### Run TCP server
-
-```bash
-./build/nanodb_server
-```
-
-Default server port is `8080`.
-
-### Run benchmark
-
-```bash
-./build/nanodb_benchmark
-```
-
-## Example Usage
-
-### Shell commands
-
 ```text
-insert 1700000000 101.25
-insert 1700000060 101.40
-query 1700000000 1700000100
-stats
-save test_db.nano
-load test_db.nano
-help
+> insert 1700000000 101.25
+OK
+> insert 1700000060 101.40
+OK
+> query 1700000000 1700000100
+RESULT 2
+1700000000: 101.25
+1700000060: 101.4
+> stats
+Blocks: 1 Points: 2 CompressedBytes: 31
+> save sample.nano
+OK
+> load sample.nano
+OK
 ```
 
-### Python client
+### TCP Server & Python Client
+
+```bash
+./build/nanodb_server --port 8080 --max-clients 16
+```
 
 ```python
 from nanodb_client import NanoDBClient
 
-client = NanoDBClient(host="127.0.0.1", port=8080)
-client.insert(1700000000, 101.25)
-client.insert(1700000060, 101.40)
-
-points = client.query(1700000000, 1700000100)
-print(points)
-
-client.close()
+with NanoDBClient(host="127.0.0.1", port=8080) as client:
+    client.insert(1700000000, 101.25)
+    client.insert(1700000060, 101.40)
+    print(client.query(1700000000, 1700000100))
 ```
 
-Script location:
-- `clients/python/nanodb_client.py`
-- `clients/python/test_client.py`
+### Using It as a Library
 
-## Limitations / Future Work
+Install the headers and CMake package config:
 
-Current limitations:
-- In-memory design only; no background compaction or indexing beyond block metadata.
-- Query decompression is block sequential once blocks are selected.
-- Basic socket protocol (line-oriented text); no auth, TLS, or framing beyond newline handling.
-- Error handling in server/client is minimal.
+```bash
+cmake --install build --prefix /tmp/nanodb-install
+```
 
-Planned improvements:
-- Add stronger on-disk indexing for faster large-range scans.
-- Improve network protocol (message framing, partial reads/writes, better validation).
-- Add retention policies and block compaction.
-- Add benchmarks with reproducible datasets and configuration presets.
-- Expand tests around persistence edge cases and corrupted files.
+Link against `nanodb::nanodb` via `find_package(nanodb REQUIRED)`:
 
-## Notes
+```cpp
+#include <iostream>
+#include "nanodb/nanodb.hpp"
 
-This project is a focused implementation, not a full production database.
-The point is to keep the core compression and range-query pipeline easy to read, easy to test, and fast enough to experiment with.
+int main() {
+    NanoDB db;
+    db.insert(1700000000, 101.25);
+    db.insert(1700000060, 101.40);
+    db.save("/tmp/example.nano");
+
+    NanoDB loaded;
+    loaded.load("/tmp/example.nano");
+    for (const auto& [ts, val] : loaded.query(1700000000, 1700000100)) {
+        std::cout << ts << ": " << val << '\n';
+    }
+}
+```
+
+- **Public API headers:** `nanodb/nanodb.hpp`, `nanodb/simple_time_series.hpp`
+- **Internal headers** (subject to change): `bit_writer.hpp`, `bit_reader.hpp`, `timestamp_compressor.hpp`, `timestamp_decompressor.hpp`, `value_compressor.hpp`, `value_decompressor.hpp`, `time_series_block.hpp`, `block_iterator.hpp`, `command_dispatcher.hpp`, `tcp_server.hpp`, `utils.hpp`.
+- See [examples/library_usage.cpp](examples/library_usage.cpp) (compiled and run against the installed package in CI).
+
+## How It Works
+
+### Compression & Block Storage
+Points are appended into fixed-size `TimeSeriesBlock`s (default 1,000 points). Timestamps use delta-of-delta encoding with two's-complement tiers (`-64..63`, `-256..255`, `-2048..2047`, and a 64-bit escape) in unsigned wrapping arithmetic. Values use Gorilla XOR encoding with a 6-bit leading-zero count and 6-bit meaningful-bit length (`0` encodes `64`), preserving exact IEEE 754 bit patterns across sign flips, subnormals, infinities, and adjacent doubles.
+
+### Non-Mutating Snapshots & Concurrency
+**Concurrency guarantee:** NanoDB supports concurrent readers (`query`, `save`, `stats`) alongside serialized writers (`insert`, `load`) protected by a `std::shared_mutex`, verified data-race-free under ThreadSanitizer at 4 and 16 writer threads. Readers and `save()` operate on non-mutating `BitWriter::snapshot()` copies owned by `BlockIterator`, so reads never mutate active blocks and `insert()` continues working cleanly after `query()`, `save()`, or `load()`.
+
+### Timestamp Ordering & File Format
+- **Out-of-order & duplicate policy:** Out-of-order inserts (`ts < last_ts`) are rejected with `std::invalid_argument` so block boundaries stay strictly monotonic for `std::lower_bound` range queries. Duplicate timestamps (`ts == last_ts`) are accepted and returned in insertion order.
+- **Persistence (`NANO2`):** Binary files use the 5-byte magic header `NANO2` (breaking change from pre-v2.0.0 `NANO` files; legacy files are rejected loudly rather than misread). `load()` validates headers and payload sizes into a staging buffer before replacing in-memory blocks.
+
+### TCP Protocol
+- Requests are newline-delimited (`\n`, optional `\r\n`), capped at 4,096 bytes per line; split and pipelined packets are handled in a per-connection buffer.
+- `insert`, `save`, and `load` reply `OK\n` on success or `ERR <message>\n` on error.
+- `query <start> <end>` replies `RESULT <N>\n` followed by `N` lines of `<timestamp>: <value>\n`.
+- `stats` replies `Blocks: <B> Points: <P> CompressedBytes: <C>\n`; `quit` / `exit` replies `BYE\n` and closes the socket.
+- Connections are served by a bounded worker thread pool (`--max-clients`, default 16); excess connections receive `ERR max clients reached\n` and are closed.
+
+## What Is Not Done / Limitations
+
+- In-memory only: no write-ahead log (WAL), background compaction, or out-of-core storage.
+- Single unnamed time series per `NanoDB` instance (no multi-metric / tag indexing).
+- Range queries decompress matched blocks sequentially once `std::lower_bound` selects them.
+- No authentication, TLS, or retention policies on the TCP server.
+- No out-of-order ingestion buffer or merge-on-read; callers must supply non-decreasing timestamps.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
