@@ -1,17 +1,15 @@
-# NanoDB Benchmark Results
+# Benchmark Results
 
-Measured with `nanodb_benchmark` built in `Release` mode (`-O3 -DNDEBUG`).
+Built in `Release` mode (`-O3 -DNDEBUG`, C++20).
 
-## Environment
+## Machine
 
-- **CPU:** AMD Ryzen 5 5600H (x86_64, 12 logical CPUs)
-- **OS:** Linux 6.18.66-1-lts
-- **Compiler:** g++ (GCC) 16.2.1 20260810
-- **Build flags:** `-DCMAKE_BUILD_TYPE=Release` (`-O3 -DNDEBUG`, C++20)
-- **Block size:** 1,000 points/block
-- **Dataset:** 1,000,000 points per shape, seeded (`--seed 42`), regular 1 s millisecond timestamps, 1,000 random 100-point range queries per shape
+- CPU: AMD Ryzen 5 5600H (x86_64, 12 threads)
+- OS: Linux 6.18.66-1-lts
+- Compiler: g++ (GCC) 16.2.1 20260810
+- Settings: 1,000,000 points/shape, `--seed 42`, block size 1,000, 1,000 random 100-point queries per shape
 
-## Reproduce
+## Command
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -19,15 +17,15 @@ cmake --build build --target nanodb_benchmark --parallel
 ./build/nanodb_benchmark --bench --points 1000000 --shape all --seed 42
 ```
 
-## Summary
+## Table
 
-| Shape | Bytes / Point | Compression Ratio (vs 16 B raw) | Insert Throughput | 100-pt Query p50 | 100-pt Query p99 | Compressed Size |
+| Shape | Bytes / Point | Ratio (vs 16 B raw) | Insert Throughput | 100-pt Query p50 | 100-pt Query p99 | Compressed Size |
 |---|---:|---:|---:|---:|---:|---:|
-| `smooth` (sine around 100, amp 10) | 6.74 B | 2.37x | 1.42M ops/sec | 113.24 us | 203.11 us | 6,743,085 B |
-| `walk` (Gaussian random walk) | 6.56 B | 2.44x | 1.42M ops/sec | 110.50 us | 203.52 us | 6,556,455 B |
-| `uniform` (uniform random ±1e9) | 8.39 B | 1.91x | 1.15M ops/sec | 142.16 us | 253.57 us | 8,386,357 B |
+| `smooth` (sine, amp 10) | 6.74 B | 2.37x | 1.42M ops/sec | 113.24 us | 203.11 us | 6,743,085 B |
+| `walk` (random walk) | 6.56 B | 2.44x | 1.42M ops/sec | 110.50 us | 203.52 us | 6,556,455 B |
+| `uniform` (random +-1e9) | 8.39 B | 1.91x | 1.15M ops/sec | 142.16 us | 253.57 us | 8,386,357 B |
 
-> **Note on `uniform`:** Random doubles themselves are incompressible (~8.25 B/value), so the 1.91x overall ratio comes from delta-of-delta timestamp compression (~0.14 B/timestamp vs 8 B raw).
+Random doubles on `uniform` take ~8.25 B each, so the 1.91x overall ratio comes from delta-of-delta timestamp compression (~0.14 B/timestamp vs 8 B raw).
 
 ## Raw Output
 

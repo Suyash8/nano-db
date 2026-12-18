@@ -18,33 +18,33 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
-#define NANODB_CLOSE_SOCKET(s) closesocket(s)
-#define NANODB_SHUTDOWN_BOTH SD_BOTH
-#define NANODB_IS_VALID_SOCKET(s) ((s) != INVALID_SOCKET)
-using NanoSocket = SOCKET;
+#define CLOSE_SOCKET(s) closesocket(s)
+#define SHUTDOWN_BOTH SD_BOTH
+#define IS_VALID_SOCKET(s) ((s) != INVALID_SOCKET)
+using SocketFd = SOCKET;
 #else
 #include <arpa/inet.h>
 #include <csignal>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#define NANODB_CLOSE_SOCKET(s) ::close(s)
-#define NANODB_SHUTDOWN_BOTH SHUT_RDWR
-#define NANODB_IS_VALID_SOCKET(s) ((s) >= 0)
+#define CLOSE_SOCKET(s) ::close(s)
+#define SHUTDOWN_BOTH SHUT_RDWR
+#define IS_VALID_SOCKET(s) ((s) >= 0)
 #ifndef INVALID_SOCKET
 #define INVALID_SOCKET (-1)
 #endif
 #ifndef SOCKET_ERROR
 #define SOCKET_ERROR (-1)
 #endif
-using NanoSocket = int;
+using SocketFd = int;
 #endif
 
 #include "command_dispatcher.hpp"
 
 class TcpServer {
     struct ClientConn {
-        NanoSocket fd;
+        SocketFd fd;
         std::string ip;
         uint16_t port;
     };
@@ -56,7 +56,7 @@ class TcpServer {
     size_t max_line_bytes_;
     bool quiet_;
 
-    NanoSocket server_fd_;
+    SocketFd server_fd_;
     std::atomic<bool> running_;
     std::atomic<size_t> active_clients_;
 
@@ -65,7 +65,7 @@ class TcpServer {
     std::queue<ClientConn> pending_queue_;
 
     std::mutex active_fds_mutex_;
-    std::unordered_set<NanoSocket> active_fds_;
+    std::unordered_set<SocketFd> active_fds_;
 
     std::vector<std::thread> workers_;
     std::thread accept_thread_;
@@ -74,10 +74,10 @@ class TcpServer {
     bool wsa_initialized_ = false;
 #endif
 
-    static bool sendAll(NanoSocket fd, const std::string& data) {
+    static bool sendAll(SocketFd fd, const std::string& data) {
         size_t total = 0;
         const char* ptr = data.data();
-        const size_t len = data.size();
+        size_t len = data.size();
         int flags = 0;
 #ifdef MSG_NOSIGNAL
         flags = MSG_NOSIGNAL;
@@ -103,17 +103,17 @@ class TcpServer {
         return "unknown";
     }
 
-    void registerActiveFd(NanoSocket fd) {
+    void trackFd(SocketFd fd) {
         std::lock_guard<std::mutex> lock(active_fds_mutex_);
         active_fds_.insert(fd);
     }
 
-    void unregisterAndCloseFd(NanoSocket fd) {
+    void closeTrackedFd(SocketFd fd) {
         {
             std::lock_guard<std::mutex> lock(active_fds_mutex_);
             active_fds_.erase(fd);
         }
-        NANODB_CLOSE_SOCKET(fd);
+        CLOSE_SOCKET(fd);
     }
 
     void workerLoop() {
@@ -122,9 +122,9 @@ class TcpServer {
             {
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 queue_cv_.wait(lock, [this]() {
-                    return !pending_queue_.empty() || !running_.load(std::memory_order_acquire);
+                    return !pending_queue_.empty() || !running_;
                 });
-                if (pending_queue_.empty() && !running_.load(std::memory_order_acquire)) {
+                if (pending_queue_.empty() && !running_) {
                     return;
                 }
                 conn = std::move(pending_queue_.front());
@@ -132,17 +132,17 @@ class TcpServer {
             }
 
             handleClient(conn);
-            active_clients_.fetch_sub(1, std::memory_order_acq_rel);
+            active_clients_--;
         }
     }
 
     void handleClient(const ClientConn& conn) {
-        registerActiveFd(conn.fd);
+        trackFd(conn.fd);
 
         std::string pending;
         char buffer[1024];
 
-        while (running_.load(std::memory_order_acquire)) {
+        while (running_) {
             auto bytes_read = ::recv(conn.fd, buffer, sizeof(buffer), 0);
             if (bytes_read <= 0) {
 #ifndef _WIN32
@@ -191,34 +191,32 @@ class TcpServer {
             if (close_conn) break;
         }
 
-        unregisterAndCloseFd(conn.fd);
+        closeTrackedFd(conn.fd);
         if (!quiet_) {
             std::cout << "Connection closed from " << conn.ip << ":" << conn.port << std::endl;
         }
     }
 
     void acceptLoop() {
-        while (running_.load(std::memory_order_acquire)) {
+        while (running_) {
             struct sockaddr_in client_addr{};
             socklen_t client_len = sizeof(client_addr);
 
-            NanoSocket client_fd =
+            SocketFd client_fd =
                 ::accept(server_fd_, reinterpret_cast<struct sockaddr*>(&client_addr), &client_len);
 
-            if (!NANODB_IS_VALID_SOCKET(client_fd)) {
-                if (!running_.load(std::memory_order_acquire)) break;
+            if (!IS_VALID_SOCKET(client_fd)) {
+                if (!running_) break;
 #ifndef _WIN32
                 if (errno == EINTR) continue;
 #endif
                 continue;
             }
 
-            // Atomically reserve a slot against max_clients_
-            size_t current = active_clients_.load(std::memory_order_acquire);
+            size_t current = active_clients_.load();
             bool admitted = false;
             while (current < max_clients_) {
-                if (active_clients_.compare_exchange_weak(
-                        current, current + 1, std::memory_order_acq_rel)) {
+                if (active_clients_.compare_exchange_weak(current, current + 1)) {
                     admitted = true;
                     break;
                 }
@@ -226,7 +224,7 @@ class TcpServer {
 
             if (!admitted) {
                 sendAll(client_fd, "ERR max clients reached\n");
-                NANODB_CLOSE_SOCKET(client_fd);
+                CLOSE_SOCKET(client_fd);
                 continue;
             }
 
@@ -260,10 +258,10 @@ public:
           running_(false),
           active_clients_(0) {
         if (max_clients_ == 0) {
-            throw std::invalid_argument("max_clients must be greater than zero");
+            throw std::invalid_argument("max_clients must be > 0");
         }
         if (max_line_bytes_ == 0) {
-            throw std::invalid_argument("max_line_bytes must be greater than zero");
+            throw std::invalid_argument("max_line_bytes must be > 0");
         }
     }
 
@@ -273,7 +271,7 @@ public:
     TcpServer& operator=(const TcpServer&) = delete;
 
     void start() {
-        if (running_.load(std::memory_order_acquire)) return;
+        if (running_) return;
 
 #ifdef _WIN32
         WSADATA wsaData;
@@ -286,7 +284,7 @@ public:
 #endif
 
         server_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (!NANODB_IS_VALID_SOCKET(server_fd_)) {
+        if (!IS_VALID_SOCKET(server_fd_)) {
             throw std::runtime_error("Socket creation failed");
         }
 
@@ -301,7 +299,7 @@ public:
 
         if (::bind(server_fd_, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) ==
             SOCKET_ERROR) {
-            NANODB_CLOSE_SOCKET(server_fd_);
+            CLOSE_SOCKET(server_fd_);
             server_fd_ = INVALID_SOCKET;
             throw std::runtime_error("Bind failed on port " + std::to_string(requested_port_));
         }
@@ -315,12 +313,12 @@ public:
         }
 
         if (::listen(server_fd_, SOMAXCONN) == SOCKET_ERROR) {
-            NANODB_CLOSE_SOCKET(server_fd_);
+            CLOSE_SOCKET(server_fd_);
             server_fd_ = INVALID_SOCKET;
             throw std::runtime_error("Listen failed");
         }
 
-        running_.store(true, std::memory_order_release);
+        running_ = true;
 
         workers_.reserve(max_clients_);
         for (size_t i = 0; i < max_clients_; ++i) {
@@ -330,43 +328,43 @@ public:
         accept_thread_ = std::thread(&TcpServer::acceptLoop, this);
 
         if (!quiet_) {
-            std::cout << "NanoDB server listening on port " << bound_port_
-                      << " (max_clients=" << max_clients_ << ")..." << std::endl;
+            std::cout << "Listening on port " << bound_port_
+                      << " (max clients: " << max_clients_ << ")" << std::endl;
         }
     }
 
     void stop() {
         bool expected = true;
-        if (!running_.compare_exchange_strong(expected, false, std::memory_order_acq_rel)) {
+        if (!running_.compare_exchange_strong(expected, false)) {
             return;
         }
 
-        if (NANODB_IS_VALID_SOCKET(server_fd_)) {
-            ::shutdown(server_fd_, NANODB_SHUTDOWN_BOTH);
+        if (IS_VALID_SOCKET(server_fd_)) {
+            ::shutdown(server_fd_, SHUTDOWN_BOTH);
         }
 
         if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
 
-        if (NANODB_IS_VALID_SOCKET(server_fd_)) {
-            NANODB_CLOSE_SOCKET(server_fd_);
+        if (IS_VALID_SOCKET(server_fd_)) {
+            CLOSE_SOCKET(server_fd_);
             server_fd_ = INVALID_SOCKET;
         }
 
         {
             std::lock_guard<std::mutex> lock(active_fds_mutex_);
-            for (NanoSocket fd : active_fds_) {
-                ::shutdown(fd, NANODB_SHUTDOWN_BOTH);
+            for (SocketFd fd : active_fds_) {
+                ::shutdown(fd, SHUTDOWN_BOTH);
             }
         }
 
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             while (!pending_queue_.empty()) {
-                NANODB_CLOSE_SOCKET(pending_queue_.front().fd);
+                CLOSE_SOCKET(pending_queue_.front().fd);
                 pending_queue_.pop();
-                active_clients_.fetch_sub(1, std::memory_order_acq_rel);
+                active_clients_--;
             }
         }
 
@@ -386,5 +384,5 @@ public:
 
     uint16_t port() const noexcept { return bound_port_; }
     size_t maxClients() const noexcept { return max_clients_; }
-    bool isRunning() const noexcept { return running_.load(std::memory_order_acquire); }
+    bool isRunning() const noexcept { return running_.load(); }
 };

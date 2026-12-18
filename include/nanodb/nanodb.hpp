@@ -19,12 +19,12 @@ class NanoDB {
     size_t max_block_size_;
     mutable std::shared_mutex rw_lock_;
 
-    static constexpr char kFileMagic[5] = {'N', 'A', 'N', 'O', '2'};
+    static constexpr char FILE_MAGIC[5] = {'N', 'A', 'N', 'O', '2'};
 
 public:
     explicit NanoDB(size_t max_block_size = 1000) : max_block_size_(max_block_size) {
         if (max_block_size_ == 0) {
-            throw std::invalid_argument("max_block_size must be greater than zero");
+            throw std::invalid_argument("max_block_size must be > 0");
         }
     }
 
@@ -84,7 +84,7 @@ public:
             throw std::runtime_error("Could not open file for writing: " + filename);
         }
 
-        file.write(kFileMagic, sizeof(kFileMagic));
+        file.write(FILE_MAGIC, sizeof(FILE_MAGIC));
 
         uint64_t block_count = static_cast<uint64_t>(blocks_.size());
         file.write(reinterpret_cast<const char*>(&block_count), sizeof(block_count));
@@ -108,7 +108,7 @@ public:
 
         file.flush();
         if (!file.good()) {
-            throw std::runtime_error("Failed while writing file: " + filename);
+            throw std::runtime_error("Failed writing file: " + filename);
         }
     }
 
@@ -120,16 +120,16 @@ public:
             throw std::runtime_error("Could not open file: " + filename);
         }
 
-        const std::streampos file_end = file.tellg();
-        if (file_end < static_cast<std::streampos>(sizeof(kFileMagic) + sizeof(uint64_t))) {
-            throw std::runtime_error("Invalid or truncated file format");
+        std::streampos file_end = file.tellg();
+        if (file_end < static_cast<std::streampos>(sizeof(FILE_MAGIC) + sizeof(uint64_t))) {
+            throw std::runtime_error("Invalid or truncated file");
         }
-        const uint64_t total_size = static_cast<uint64_t>(file_end);
+        uint64_t total_size = static_cast<uint64_t>(file_end);
         file.seekg(0, std::ios::beg);
 
-        char magic[sizeof(kFileMagic)];
+        char magic[sizeof(FILE_MAGIC)];
         file.read(magic, sizeof(magic));
-        if (!file || std::string(magic, sizeof(magic)) != std::string(kFileMagic, sizeof(kFileMagic))) {
+        if (!file || std::string(magic, sizeof(magic)) != std::string(FILE_MAGIC, sizeof(FILE_MAGIC))) {
             throw std::runtime_error("Invalid or unsupported file format");
         }
 
@@ -151,23 +151,23 @@ public:
             if (!file) throw std::runtime_error("Corrupt file: truncated block header");
 
             if (point_count > 0 && start_time > end_time) {
-                throw std::runtime_error("Corrupt file: block start_time > end_time");
+                throw std::runtime_error("Corrupt file: start_time > end_time");
             }
             if (!loaded.empty() && point_count > 0 && start_time < loaded.back().getEndTime()) {
-                throw std::runtime_error("Corrupt file: non-monotonic block timestamps");
+                throw std::runtime_error("Corrupt file: non-monotonic blocks");
             }
 
-            const std::streampos cur = file.tellg();
+            std::streampos cur = file.tellg();
             if (cur < 0 || static_cast<uint64_t>(cur) > total_size ||
                 data_size > total_size - static_cast<uint64_t>(cur)) {
-                throw std::runtime_error("Corrupt file: invalid block payload size");
+                throw std::runtime_error("Corrupt file: invalid block size");
             }
 
             std::vector<uint8_t> data(static_cast<size_t>(data_size));
             if (data_size > 0) {
                 file.read(reinterpret_cast<char*>(data.data()),
                           static_cast<std::streamsize>(data_size));
-                if (!file) throw std::runtime_error("Corrupt file: truncated block payload");
+                if (!file) throw std::runtime_error("Corrupt file: truncated block data");
             }
 
             loaded.emplace_back(start_time, end_time, static_cast<size_t>(point_count), std::move(data));

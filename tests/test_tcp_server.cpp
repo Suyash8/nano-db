@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstring>
 #include <gtest/gtest.h>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -13,14 +14,14 @@
 namespace {
 
 class TestClient {
-    NanoSocket fd_;
+    SocketFd fd_;
     std::string rx_buf_;
 
 public:
     explicit TestClient(uint16_t port) : fd_(INVALID_SOCKET) {
         fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        if (!NANODB_IS_VALID_SOCKET(fd_)) {
-            throw std::runtime_error("client socket() failed");
+        if (!IS_VALID_SOCKET(fd_)) {
+            throw std::runtime_error("socket() failed");
         }
 
         struct sockaddr_in addr{};
@@ -29,9 +30,9 @@ public:
         ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
 
         if (::connect(fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
-            NANODB_CLOSE_SOCKET(fd_);
+            CLOSE_SOCKET(fd_);
             fd_ = INVALID_SOCKET;
-            throw std::runtime_error("client connect() failed");
+            throw std::runtime_error("connect() failed");
         }
     }
 
@@ -41,8 +42,8 @@ public:
     TestClient& operator=(const TestClient&) = delete;
 
     void close() {
-        if (NANODB_IS_VALID_SOCKET(fd_)) {
-            NANODB_CLOSE_SOCKET(fd_);
+        if (IS_VALID_SOCKET(fd_)) {
+            CLOSE_SOCKET(fd_);
             fd_ = INVALID_SOCKET;
         }
     }
@@ -73,17 +74,16 @@ public:
 
     bool expectEof() {
         char buf[16];
-        auto n = ::recv(fd_, buf, sizeof(buf), 0);
-        return n == 0;
+        return ::recv(fd_, buf, sizeof(buf), 0) == 0;
     }
 };
 
-}  // namespace
+}
 
-TEST(TcpServer, SplitPacketCommandExecutedOnce) {
+TEST(TcpServer, SplitPacket) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 4, 4096, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 4, 4096, true);
     server.start();
 
     TestClient client(server.port());
@@ -101,10 +101,10 @@ TEST(TcpServer, SplitPacketCommandExecutedOnce) {
     server.stop();
 }
 
-TEST(TcpServer, PipelinedCommandsInOnePacketBothExecute) {
+TEST(TcpServer, PipelinedCommands) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 4, 4096, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 4, 4096, true);
     server.start();
 
     TestClient client(server.port());
@@ -119,39 +119,35 @@ TEST(TcpServer, PipelinedCommandsInOnePacketBothExecute) {
     server.stop();
 }
 
-TEST(TcpServer, ErrorCommandsDoNotCrashServer) {
+TEST(TcpServer, ErrorsDontCrashServer) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 4, 4096, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 4, 4096, true);
     server.start();
 
     TestClient client(server.port());
     client.sendRaw("load /nonexistent_nanodb_file_xyz.nano\n");
-    std::string err1 = client.readLine();
-    EXPECT_EQ(err1.rfind("ERR ", 0), 0u);
+    EXPECT_EQ(client.readLine().rfind("ERR ", 0), 0u);
 
     client.sendRaw("insert 100 1.0 extra_token\n");
-    std::string err2 = client.readLine();
-    EXPECT_EQ(err2.rfind("ERR ", 0), 0u);
+    EXPECT_EQ(client.readLine().rfind("ERR ", 0), 0u);
 
     client.sendRaw("insert 100 1.0\n");
     EXPECT_EQ(client.readLine(), "OK");
 
     client.sendRaw("insert 50 2.0\n");
-    std::string err3 = client.readLine();
-    EXPECT_EQ(err3.rfind("ERR ", 0), 0u);
+    EXPECT_EQ(client.readLine().rfind("ERR ", 0), 0u);
 
-    // Server must still be alive and healthy
     client.sendRaw("stats\n");
     EXPECT_NE(client.readLine().find("Points: 1"), std::string::npos);
 
     server.stop();
 }
 
-TEST(TcpServer, OversizedRequestRejectedCleanly) {
+TEST(TcpServer, RejectsOversizedLine) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 4, 128, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 4, 128, true);
     server.start();
 
     {
@@ -162,7 +158,6 @@ TEST(TcpServer, OversizedRequestRejectedCleanly) {
         EXPECT_EQ(client.readLine(), "ERR request too large");
     }
 
-    // Subsequent client works cleanly
     TestClient ok_client(server.port());
     ok_client.sendRaw("stats\n");
     EXPECT_NE(ok_client.readLine().find("Blocks: 0"), std::string::npos);
@@ -170,10 +165,10 @@ TEST(TcpServer, OversizedRequestRejectedCleanly) {
     server.stop();
 }
 
-TEST(TcpServer, TwentyConcurrentClientsAllowedAndTwentyFirstRefused) {
+TEST(TcpServer, MaxClientsLimit) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 20, 4096, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 20, 4096, true);
     server.start();
 
     std::vector<std::unique_ptr<TestClient>> clients;
@@ -185,17 +180,13 @@ TEST(TcpServer, TwentyConcurrentClientsAllowedAndTwentyFirstRefused) {
         ASSERT_NE(line.find("Blocks: 0"), std::string::npos) << "Client " << i << " failed";
     }
 
-    // 21st client must be refused with a clear message
     {
         TestClient extra(server.port());
         EXPECT_EQ(extra.readLine(), "ERR max clients reached");
     }
 
-    // Close all 20 clients and confirm a new client is admitted again
     for (auto& c : clients) c->close();
     clients.clear();
-
-    // Give workers a brief moment to observe EOF and release slots
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     TestClient after(server.port());
@@ -205,10 +196,10 @@ TEST(TcpServer, TwentyConcurrentClientsAllowedAndTwentyFirstRefused) {
     server.stop();
 }
 
-TEST(TcpServer, QuitClosesConnectionCleanly) {
+TEST(TcpServer, QuitClosesConnection) {
     NanoDB db;
     CommandDispatcher dispatcher(db);
-    TcpServer server(dispatcher, 0, 4, 4096, /*quiet=*/true);
+    TcpServer server(dispatcher, 0, 4, 4096, true);
     server.start();
 
     TestClient client(server.port());

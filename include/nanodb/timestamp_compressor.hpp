@@ -32,16 +32,16 @@ public:
 
         if (dod == 0) {
             writer_->writeBit(0);
-        } else if (dod >= -64 && dod <= 63) {          // 7-bit two's complement
+        } else if (dod >= -64 && dod <= 63) {
             writer_->writeBits(0b10, 2);
             writer_->writeBits(dod_u, 7);
-        } else if (dod >= -256 && dod <= 255) {        // 9-bit two's complement
+        } else if (dod >= -256 && dod <= 255) {
             writer_->writeBits(0b110, 3);
             writer_->writeBits(dod_u, 9);
-        } else if (dod >= -2048 && dod <= 2047) {      // 12-bit two's complement
+        } else if (dod >= -2048 && dod <= 2047) {
             writer_->writeBits(0b1110, 4);
             writer_->writeBits(dod_u, 12);
-        } else {                                       // full-width 64-bit escape
+        } else {
             writer_->writeBits(0b1111, 4);
             writer_->writeBits(dod_u, 64);
         }

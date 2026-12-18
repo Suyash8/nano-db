@@ -49,7 +49,7 @@ size_t checkTimestamps(const std::vector<int64_t>& ts) {
     return w.getData().size();
 }
 
-}  // namespace
+}
 
 TEST(CodecRoundTrip, Value_SineAround100) {
     std::vector<double> v;

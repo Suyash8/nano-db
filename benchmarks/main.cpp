@@ -29,7 +29,7 @@ std::vector<std::pair<int64_t, double>> generateSeries(Shape shape, size_t point
     series.reserve(points);
 
     std::mt19937_64 rng(seed);
-    const int64_t base_ts = 1700000000000LL;  // ms epoch
+    int64_t base_ts = 1700000000000LL;
 
     if (shape == Shape::Smooth) {
         for (size_t i = 0; i < points; ++i) {
@@ -81,8 +81,7 @@ void runBenchmark(Shape shape, size_t points, uint64_t seed, size_t queries, siz
     double bytes_per_point = static_cast<double>(compressed_bytes) / static_cast<double>(points);
     double compression_ratio = 16.0 / bytes_per_point;
 
-    // Measure 100-point range query latency (p50 / p99 in microseconds)
-    std::mt19937_64 qrng(seed ^ 0x9e3779b97f4a7c15ULL);
+    std::mt19937_64 qrng(seed + 1);
     size_t window = std::min<size_t>(100, points);
     std::uniform_int_distribution<size_t> start_dist(0, points - window);
 
@@ -126,7 +125,7 @@ void printUsage(const char* prog) {
               << "[--seed <S>] [--queries <Q>] [--block-size <B>]\n";
 }
 
-}  // namespace
+}
 
 int main(int argc, char* argv[]) {
     size_t points = 1000000;
@@ -141,7 +140,7 @@ int main(int argc, char* argv[]) {
             printUsage(argv[0]);
             return 0;
         } else if (arg == "--bench") {
-            // Explicit benchmark flag supported for CLI clarity
+            continue;
         } else if (arg == "--points" && i + 1 < argc) {
             points = static_cast<size_t>(std::strtoull(argv[++i], nullptr, 10));
         } else if (arg == "--shape" && i + 1 < argc) {
@@ -153,7 +152,7 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--block-size" && i + 1 < argc) {
             block_size = static_cast<size_t>(std::strtoull(argv[++i], nullptr, 10));
         } else {
-            std::cerr << "Unknown or incomplete option: " << arg << "\n";
+            std::cerr << "Unknown option: " << arg << "\n";
             printUsage(argv[0]);
             return 1;
         }
@@ -175,7 +174,7 @@ int main(int argc, char* argv[]) {
         runBenchmark(Shape::Walk, points, seed, queries, block_size);
         runBenchmark(Shape::Uniform, points, seed, queries, block_size);
     } else {
-        std::cerr << "Invalid --shape: " << shape_arg << " (expected smooth|walk|uniform|all)\n";
+        std::cerr << "Invalid --shape: " << shape_arg << "\n";
         return 1;
     }
 

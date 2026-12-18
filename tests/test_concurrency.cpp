@@ -10,19 +10,19 @@
 
 namespace {
 
-void runConcurrentReadersAndWriters(int num_writers, int num_readers, int inserts_per_writer) {
+void runMixedWorkload(int num_writers, int num_readers, int inserts_per_writer) {
     NanoDB db(32);
     db.insert(0, 0.0);
 
     std::atomic<int64_t> next_ts{1};
-    std::atomic<size_t> successful_inserts{0};
+    std::atomic<size_t> inserted{0};
     std::atomic<bool> done{false};
 
     std::vector<std::thread> readers;
     readers.reserve(num_readers);
     for (int r = 0; r < num_readers; ++r) {
         readers.emplace_back([&]() {
-            while (!done.load(std::memory_order_acquire)) {
+            while (!done) {
                 auto res = db.query(0, 1000000);
                 ASSERT_FALSE(res.empty());
                 for (size_t i = 0; i < res.size(); ++i) {
@@ -41,39 +41,38 @@ void runConcurrentReadersAndWriters(int num_writers, int num_readers, int insert
     for (int w = 0; w < num_writers; ++w) {
         writers.emplace_back([&]() {
             for (int i = 0; i < inserts_per_writer; ++i) {
-                int64_t ts = next_ts.fetch_add(1, std::memory_order_relaxed);
+                int64_t ts = next_ts++;
                 try {
                     db.insert(ts, static_cast<double>(ts) * 1.5);
-                    successful_inserts.fetch_add(1, std::memory_order_relaxed);
+                    inserted++;
                 } catch (const std::invalid_argument&) {
-                    // Another writer with a higher timestamp acquired rw_lock_ first;
-                    // expected under our strict monotonic timestamp policy.
+                    // Another writer got the lock first with a larger ts
                 }
             }
         });
     }
 
     for (auto& w : writers) w.join();
-    done.store(true, std::memory_order_release);
+    done = true;
     for (auto& r : readers) r.join();
 
-    EXPECT_GT(successful_inserts.load(), 0u);
-    EXPECT_EQ(db.getPointCount(), 1u + successful_inserts.load());
+    EXPECT_GT(inserted.load(), 0u);
+    EXPECT_EQ(db.getPointCount(), 1u + inserted.load());
 }
 
-}  // namespace
+}
 
 TEST(NanoDBConcurrency, FourWritersFourReaders) {
-    runConcurrentReadersAndWriters(4, 4, 100);
+    runMixedWorkload(4, 4, 100);
 }
 
 TEST(NanoDBConcurrency, SixteenWritersFourReaders) {
-    runConcurrentReadersAndWriters(16, 4, 50);
+    runMixedWorkload(16, 4, 50);
 }
 
-TEST(NanoDBConcurrency, SingleWriterConcurrentReadersAndSaves) {
+TEST(NanoDBConcurrency, WriterWithReadersAndSaves) {
     NanoDB db(128);
-    const int total_points = 2000;
+    int total_points = 2000;
     std::atomic<bool> done{false};
 
     auto save_path = (std::filesystem::temp_directory_path() / "nanodb_tsan_save.nano").string();
@@ -82,7 +81,7 @@ TEST(NanoDBConcurrency, SingleWriterConcurrentReadersAndSaves) {
     std::vector<std::thread> readers;
     for (int r = 0; r < 4; ++r) {
         readers.emplace_back([&]() {
-            while (!done.load(std::memory_order_acquire)) {
+            while (!done) {
                 auto res = db.query(0, total_points);
                 for (size_t i = 0; i < res.size(); ++i) {
                     EXPECT_EQ(res[i].first, static_cast<int64_t>(i));
@@ -101,7 +100,7 @@ TEST(NanoDBConcurrency, SingleWriterConcurrentReadersAndSaves) {
     for (int i = 0; i < total_points; ++i) {
         db.insert(i, static_cast<double>(i) * 2.0);
     }
-    done.store(true, std::memory_order_release);
+    done = true;
 
     saver.join();
     for (auto& r : readers) r.join();

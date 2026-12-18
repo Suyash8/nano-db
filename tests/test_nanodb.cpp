@@ -16,7 +16,7 @@ struct TempFile {
     ~TempFile() { std::filesystem::remove(path); }
     std::string str() const { return path.string(); }
 };
-}  // namespace
+}
 
 TEST(NanoDB, HandlesMultipleBlocks) {
     NanoDB db(2);
@@ -84,7 +84,7 @@ TEST(NanoDB, InsertAfterSave) {
     EXPECT_DOUBLE_EQ(res[2].second, 10.7);
 }
 
-TEST(NanoDB, InsertAfterLoadAndRepeatedSaveLoad) {
+TEST(NanoDB, InsertAfterLoad) {
     TempFile file1("nanodb_test_insert_after_load_1.nano");
     TempFile file2("nanodb_test_insert_after_load_2.nano");
 
@@ -112,14 +112,13 @@ TEST(NanoDB, InsertAfterLoadAndRepeatedSaveLoad) {
     EXPECT_EQ(res[3].first, 1180);
     EXPECT_DOUBLE_EQ(res[3].second, 4.4);
 
-    // Save -> load -> save -> load preserves point count identically
     db3.save(file1.str());
     NanoDB db4;
     db4.load(file1.str());
     EXPECT_EQ(db4.getPointCount(), 4u);
 }
 
-TEST(NanoDB, InsertQueryInsertDoesNotCorrupt) {
+TEST(NanoDB, QueryBetweenInserts) {
     NanoDB db(100);
     db.insert(1000, 10.5);
     db.insert(1060, 10.6);
@@ -138,13 +137,13 @@ TEST(NanoDB, InsertQueryInsertDoesNotCorrupt) {
     EXPECT_DOUBLE_EQ(r2[3].second, 10.8);
 }
 
-TEST(NanoDB, SaveAtExactBlockSizeMultiple) {
+TEST(NanoDB, SaveFullBlockBoundary) {
     TempFile file("nanodb_test_exact_multiple.nano");
 
     NanoDB db(3);
     db.insert(1000, 10.5);
     db.insert(1060, 10.6);
-    db.insert(1120, 10.7);  // exact multiple of max_block_size_
+    db.insert(1120, 10.7);
     db.save(file.str());
 
     NanoDB loaded(3);
@@ -156,13 +155,13 @@ TEST(NanoDB, SaveAtExactBlockSizeMultiple) {
     EXPECT_DOUBLE_EQ(res[2].second, 10.7);
 }
 
-TEST(NanoDB, SaveToInvalidPathThrows) {
+TEST(NanoDB, SaveInvalidPathThrows) {
     NanoDB db;
     db.insert(1000, 1.0);
     EXPECT_THROW(db.save("/nonexistent_nanodb_dir_xyz/file.nano"), std::runtime_error);
 }
 
-TEST(NanoDB, LoadLegacyNano1OrTruncatedFilePreservesExistingData) {
+TEST(NanoDB, BadLoadKeepsExistingData) {
     TempFile legacy("nanodb_test_legacy.nano");
     {
         std::ofstream f(legacy.str(), std::ios::binary);
@@ -175,7 +174,6 @@ TEST(NanoDB, LoadLegacyNano1OrTruncatedFilePreservesExistingData) {
         f.write("NANO2", 5);
         uint64_t blocks = 1;
         f.write(reinterpret_cast<const char*>(&blocks), sizeof(blocks));
-        // Missing block header/payload
     }
 
     NanoDB db;
@@ -184,20 +182,17 @@ TEST(NanoDB, LoadLegacyNano1OrTruncatedFilePreservesExistingData) {
     EXPECT_THROW(db.load(legacy.str()), std::runtime_error);
     EXPECT_THROW(db.load(truncated.str()), std::runtime_error);
 
-    // Existing in-memory data must still be intact after failed loads
     auto res = db.query(0, 2000);
     ASSERT_EQ(res.size(), 1u);
     EXPECT_DOUBLE_EQ(res[0].second, 42.0);
 }
 
-TEST(NanoDB, RejectsOutOfOrderTimestampsAndAllowsDuplicates) {
+TEST(NanoDB, OutOfOrderRejectedDuplicatesKept) {
     NanoDB db(2);
     db.insert(100, 1.0);
     db.insert(200, 2.0);
 
-    // Duplicate timestamp allowed and preserved in order
     ASSERT_NO_THROW(db.insert(200, 2.5));
-    // Out-of-order timestamp rejected
     EXPECT_THROW(db.insert(199, 9.9), std::invalid_argument);
 
     auto res = db.query(100, 300);
@@ -209,7 +204,7 @@ TEST(NanoDB, RejectsOutOfOrderTimestampsAndAllowsDuplicates) {
     EXPECT_DOUBLE_EQ(res[2].second, 2.5);
 }
 
-TEST(NanoDB, ZeroMaxBlockSizeThrows) {
+TEST(NanoDB, ZeroBlockSizeThrows) {
     EXPECT_THROW(NanoDB(0), std::invalid_argument);
 }
 

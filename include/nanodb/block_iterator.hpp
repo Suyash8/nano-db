@@ -10,7 +10,7 @@
 #include "value_decompressor.hpp"
 
 class BlockIterator {
-    std::vector<uint8_t> data_;  // Must outlive reader_
+    std::vector<uint8_t> data_;
     BitReader reader_;
     TimestampDecompressor ts_dcomp_;
     ValueDecompressor val_dcomp_;

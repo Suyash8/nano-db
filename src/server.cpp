@@ -12,18 +12,18 @@
 #include "nanodb/tcp_server.hpp"
 
 namespace {
-std::atomic<bool> g_stop_requested{false};
+std::atomic<bool> stop_requested{false};
 
 void handleSignal(int) {
-    g_stop_requested.store(true, std::memory_order_release);
+    stop_requested = true;
 }
 
 void printUsage(const char* prog) {
     std::cout << "Usage: " << prog << " [--port <port>] [--max-clients <n>]\n"
-              << "  --port <port>         TCP port to listen on (default: 8080)\n"
-              << "  --max-clients <n>     Max concurrent client connections (default: 16)\n";
+              << "  --port <port>         TCP port (default: 8080)\n"
+              << "  --max-clients <n>     Max concurrent clients (default: 16)\n";
 }
-}  // namespace
+}
 
 int main(int argc, char* argv[]) {
     uint16_t port = 8080;
@@ -49,7 +49,7 @@ int main(int argc, char* argv[]) {
             }
             max_clients = static_cast<size_t>(n);
         } else {
-            std::cerr << "Unknown or incomplete option: " << arg << "\n";
+            std::cerr << "Unknown option: " << arg << "\n";
             printUsage(argv[0]);
             return 1;
         }
@@ -64,11 +64,11 @@ int main(int argc, char* argv[]) {
         TcpServer server(dispatcher, port, max_clients);
         server.start();
 
-        while (!g_stop_requested.load(std::memory_order_acquire)) {
+        while (!stop_requested) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
-        std::cout << "\nShutting down NanoDB server..." << std::endl;
+        std::cout << "\nShutting down..." << std::endl;
         server.stop();
     } catch (const std::exception& e) {
         std::cerr << "Server error: " << e.what() << "\n";

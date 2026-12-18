@@ -28,7 +28,6 @@ function(nanodb_enable_warnings target)
     endif()
 endfunction()
 
-# Header-only library target
 add_library(nanodb INTERFACE)
 add_library(nanodb::nanodb ALIAS nanodb)
 target_compile_features(nanodb INTERFACE cxx_std_20)
@@ -38,7 +37,6 @@ target_include_directories(nanodb INTERFACE
 )
 target_link_libraries(nanodb INTERFACE Threads::Threads)
 
-# CLI shell and TCP server binaries
 add_executable(nanodb_shell src/shell.cpp)
 target_link_libraries(nanodb_shell PRIVATE nanodb::nanodb)
 nanodb_enable_warnings(nanodb_shell)
@@ -95,7 +93,6 @@ if(NANODB_BUILD_TESTS)
     gtest_discover_tests(nanodb_tests)
 endif()
 
-# Install rules and CMake package export
 install(TARGETS nanodb nanodb_shell nanodb_server
     EXPORT nanodbTargets
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

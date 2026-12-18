@@ -12,12 +12,12 @@ class ValueDecompressor {
     int prev_leading_;
     int prev_trailing_;
     bool first_;
-    bool have_window_;
+    bool has_window_;
 
 public:
     ValueDecompressor(BitReader& reader)
         : reader_(reader), prev_bits_(0), prev_leading_(0), prev_trailing_(0),
-          first_(true), have_window_(false) {}
+          first_(true), has_window_(false) {}
 
     double next() {
         if (first_) {
@@ -31,8 +31,8 @@ public:
 
         uint64_t xor_val;
         if (reader_.readBit() == 0) {
-            if (!have_window_) {
-                throw std::runtime_error("corrupt value stream: reuse before window");
+            if (!has_window_) {
+                throw std::runtime_error("Invalid value stream: no previous window");
             }
             int len = 64 - prev_leading_ - prev_trailing_;
             xor_val = reader_.readBits(len) << prev_trailing_;
@@ -42,12 +42,12 @@ public:
             if (len == 0) len = 64;
             int trailing = 64 - leading - len;
             if (trailing < 0) {
-                throw std::runtime_error("corrupt value stream: impossible window");
+                throw std::runtime_error("Invalid value stream: window out of bounds");
             }
             xor_val = reader_.readBits(len) << trailing;
             prev_leading_ = leading;
             prev_trailing_ = trailing;
-            have_window_ = true;
+            has_window_ = true;
         }
 
         prev_bits_ ^= xor_val;

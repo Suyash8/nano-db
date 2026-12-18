@@ -12,12 +12,12 @@ class ValueCompressor {
     int prev_leading_;
     int prev_trailing_;
     bool first_;
-    bool have_window_;
+    bool has_window_;
 
 public:
     ValueCompressor(BitWriter& writer)
         : writer_(&writer), prev_bits_(0), prev_leading_(0), prev_trailing_(0),
-          first_(true), have_window_(false) {}
+          first_(true), has_window_(false) {}
 
     void rebind(BitWriter& writer) noexcept { writer_ = &writer; }
 
@@ -38,22 +38,23 @@ public:
             return;
         }
 
-        int leading = nanodb::countLeadingZeros(xor_val);    // 0..63
-        int trailing = nanodb::countTrailingZeros(xor_val);  // 0..63
+        int leading = nanodb::countLeadingZeros(xor_val);
+        int trailing = nanodb::countTrailingZeros(xor_val);
 
-        if (have_window_ && leading >= prev_leading_ && trailing >= prev_trailing_) {
+        if (has_window_ && leading >= prev_leading_ && trailing >= prev_trailing_) {
             writer_->writeBits(0b10, 2);
             int len = 64 - prev_leading_ - prev_trailing_;
             writer_->writeBits(xor_val >> prev_trailing_, len);
         } else {
             writer_->writeBits(0b11, 2);
             writer_->writeBits(static_cast<uint64_t>(leading), 6);
-            int len = 64 - leading - trailing;                        // 1..64
-            writer_->writeBits(static_cast<uint64_t>(len & 0x3F), 6);  // 64 encodes as 0
+            int len = 64 - leading - trailing;
+            // 6 bits holds 0..63, so store 64 as 0
+            writer_->writeBits(static_cast<uint64_t>(len & 0x3F), 6);
             writer_->writeBits(xor_val >> trailing, len);
             prev_leading_ = leading;
             prev_trailing_ = trailing;
-            have_window_ = true;
+            has_window_ = true;
         }
 
         prev_bits_ = val_bits;

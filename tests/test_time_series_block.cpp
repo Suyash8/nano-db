@@ -47,13 +47,12 @@ TEST(TimeSeriesBlock, CanReadBackData) {
     ASSERT_FALSE(it.next(ts, val));
 }
 
-TEST(TimeSeriesBlock, GetIteratorDoesNotCorruptSubsequentAppends) {
+TEST(TimeSeriesBlock, ReadBetweenAppends) {
     TimeSeriesBlock block;
 
     block.append(1000, 10.5);
     block.append(1060, 10.6);
 
-    // Mid-block read must not flush padding bits into the live bitstream
     {
         auto it = block.getIterator();
         int64_t ts = 0;
@@ -91,15 +90,13 @@ TEST(TimeSeriesBlock, GetIteratorDoesNotCorruptSubsequentAppends) {
     ASSERT_FALSE(it.next(ts, val));
 }
 
-TEST(TimeSeriesBlock, CopyAndMoveAcrossVectorReallocationSafe) {
+TEST(TimeSeriesBlock, VectorReallocationSafe) {
     std::vector<TimeSeriesBlock> blocks;
     blocks.emplace_back();
     blocks[0].append(1000, 1.25);
 
-    // Force multiple reallocations so block 0 is moved/copied across buffers
     for (int i = 0; i < 16; ++i) blocks.emplace_back();
 
-    // Appending to block 0 must write into its own BitWriter, not freed memory
     blocks[0].append(1060, 2.50);
     blocks[0].append(1120, 3.75);
 

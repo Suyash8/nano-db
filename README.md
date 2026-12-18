@@ -1,26 +1,24 @@
 # NanoDB
 
 [![CI](https://github.com/Suyash8/nano-db/actions/workflows/ci.yml/badge.svg)](https://github.com/Suyash8/nano-db/actions/workflows/ci.yml)
-![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
-![License: MIT](https://img.shields.io/badge/License-MIT-green)
 
-NanoDB is an in-memory C++20 time-series storage engine and header-only library that bit-packs `(int64_t timestamp, double value)` points using delta-of-delta timestamps and Gorilla-style XOR value compression, exposed through a C++ API, CLI shell, framed TCP server, and Python client.
+NanoDB is a small in-memory time-series database written in C++20. It stores `(int64_t timestamp, double value)` pairs in bit-packed blocks using delta-of-delta timestamps and Gorilla-style XOR compression, and comes with a CLI shell, a TCP server, a Python client, and a header-only C++ API.
 
-## Measured Performance
+## Benchmarks
 
-Reproducible seeded benchmarks (1,000,000 points/shape, `--seed 42`, Release `-O3 -DNDEBUG`, AMD Ryzen 5 5600H, GCC 16.2.1; full output in [benchmarks/RESULTS.md](benchmarks/RESULTS.md)):
+Run on an AMD Ryzen 5 5600H (Linux, GCC 16.2.1, Release `-O3 -DNDEBUG`) with 1,000,000 points per shape (`--seed 42`, block size 1000). Full output is in [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
-| Shape | Bytes / Point | Compression (vs 16 B raw) | Insert Throughput | 100-pt Query p50 | 100-pt Query p99 |
+| Shape | Bytes / Point | Ratio (vs 16 B raw) | Insert Throughput | 100-pt Query p50 | 100-pt Query p99 |
 |---|---:|---:|---:|---:|---:|
-| `smooth` (sine, amp 10) | 6.74 B | **2.37x** | 1.42M ops/sec | 113.24 us | 203.11 us |
-| `walk` (random walk) | 6.56 B | **2.44x** | 1.42M ops/sec | 110.50 us | 203.52 us |
-| `uniform` (random ±1e9) | 8.39 B | **1.91x** | 1.15M ops/sec | 142.16 us | 253.57 us |
+| `smooth` (sine, amp 10) | 6.74 B | 2.37x | 1.42M ops/sec | 113.24 us | 203.11 us |
+| `walk` (random walk) | 6.56 B | 2.44x | 1.42M ops/sec | 110.50 us | 203.52 us |
+| `uniform` (random +-1e9) | 8.39 B | 1.91x | 1.15M ops/sec | 142.16 us | 253.57 us |
 
-> Uniform random doubles are themselves incompressible (~8.25 B/value); the 1.91x overall ratio on `uniform` comes from delta-of-delta timestamp compression (~0.14 B/timestamp).
+Uniform random doubles do not compress (~8.25 B per value), so the 1.91x ratio on `uniform` comes from the delta-of-delta timestamp compression (~0.14 B per timestamp).
 
-## Build & Test
+## Build and Test
 
-**Prerequisites:** CMake 3.15+, a C++20 compiler (`g++` or `clang++`), and Python 3 (optional, for the client script).
+Requires CMake 3.15+, a C++20 compiler (`g++` or `clang++`), and Python 3 if you want to run the client script.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -29,9 +27,9 @@ ctest --test-dir build --output-on-failure
 ./build/nanodb_benchmark --bench --points 1000000 --shape smooth
 ```
 
-## Example Usage
+## Usage
 
-### CLI Shell
+### Shell
 
 ```bash
 ./build/nanodb_shell
@@ -54,7 +52,7 @@ OK
 OK
 ```
 
-### TCP Server & Python Client
+### TCP Server and Python Client
 
 ```bash
 ./build/nanodb_server --port 8080 --max-clients 16
@@ -71,13 +69,13 @@ with NanoDBClient(host="127.0.0.1", port=8080) as client:
 
 ### Using It as a Library
 
-Install the headers and CMake package config:
+Install the headers and CMake config:
 
 ```bash
 cmake --install build --prefix /tmp/nanodb-install
 ```
 
-Link against `nanodb::nanodb` via `find_package(nanodb REQUIRED)`:
+Then link against `nanodb::nanodb` via `find_package(nanodb REQUIRED)`:
 
 ```cpp
 #include <iostream>
@@ -97,37 +95,35 @@ int main() {
 }
 ```
 
-- **Public API headers:** `nanodb/nanodb.hpp`, `nanodb/simple_time_series.hpp`
-- **Internal headers** (subject to change): `bit_writer.hpp`, `bit_reader.hpp`, `timestamp_compressor.hpp`, `timestamp_decompressor.hpp`, `value_compressor.hpp`, `value_decompressor.hpp`, `time_series_block.hpp`, `block_iterator.hpp`, `command_dispatcher.hpp`, `tcp_server.hpp`, `utils.hpp`.
-- See [examples/library_usage.cpp](examples/library_usage.cpp) (compiled and run against the installed package in CI).
+Public headers are `nanodb/nanodb.hpp` and `nanodb/simple_time_series.hpp`. Everything else under `include/nanodb/` is internal. A working example is in [examples/library_usage.cpp](examples/library_usage.cpp).
 
-## How It Works
+## Design Notes
 
-### Compression & Block Storage
-Points are appended into fixed-size `TimeSeriesBlock`s (default 1,000 points). Timestamps use delta-of-delta encoding with two's-complement tiers (`-64..63`, `-256..255`, `-2048..2047`, and a 64-bit escape) in unsigned wrapping arithmetic. Values use Gorilla XOR encoding with a 6-bit leading-zero count and 6-bit meaningful-bit length (`0` encodes `64`), preserving exact IEEE 754 bit patterns across sign flips, subnormals, infinities, and adjacent doubles.
+### Storage and Compression
+Points go into fixed-size `TimeSeriesBlock`s (1,000 points by default). Timestamps are delta-of-delta encoded using 7/9/12-bit two's complement buckets (`-64..63`, `-256..255`, `-2048..2047`) plus a 64-bit escape. Values use Gorilla XOR compression with 6-bit leading-zero counts and 6-bit meaningful lengths (`0` represents `64`), so arbitrary doubles (sign flips, subnormals, infinities, adjacent values) round-trip bit-for-bit.
 
-### Non-Mutating Snapshots & Concurrency
-**Concurrency guarantee:** NanoDB supports concurrent readers (`query`, `save`, `stats`) alongside serialized writers (`insert`, `load`) protected by a `std::shared_mutex`, verified data-race-free under ThreadSanitizer at 4 and 16 writer threads. Readers and `save()` operate on non-mutating `BitWriter::snapshot()` copies owned by `BlockIterator`, so reads never mutate active blocks and `insert()` continues working cleanly after `query()`, `save()`, or `load()`.
+### Snapshots and Concurrency
+NanoDB allows concurrent readers (`query`, `save`, `stats`) and serialized writers (`insert`, `load`) via `std::shared_mutex`, tested under ThreadSanitizer with 4 and 16 writer threads. Reads and saves work on a non-mutating `BitWriter::snapshot()` copy owned by `BlockIterator`, so querying or saving never corrupts or closes an active block.
 
-### Timestamp Ordering & File Format
-- **Out-of-order & duplicate policy:** Out-of-order inserts (`ts < last_ts`) are rejected with `std::invalid_argument` so block boundaries stay strictly monotonic for `std::lower_bound` range queries. Duplicate timestamps (`ts == last_ts`) are accepted and returned in insertion order.
-- **Persistence (`NANO2`):** Binary files use the 5-byte magic header `NANO2` (breaking change from pre-v2.0.0 `NANO` files; legacy files are rejected loudly rather than misread). `load()` validates headers and payload sizes into a staging buffer before replacing in-memory blocks.
+### Ordering and File Format
+- Out-of-order timestamps (`ts < last_ts`) are rejected with `std::invalid_argument` so block time ranges stay monotonic for `std::lower_bound`. Duplicate timestamps (`ts == last_ts`) are kept in insertion order.
+- Saved files start with the 5-byte magic `NANO2`. Older `NANO` files from v1.0.0 are not compatible and are rejected on load. `load()` parses into a temporary vector first so a bad file does not wipe the current database.
 
 ### TCP Protocol
-- Requests are newline-delimited (`\n`, optional `\r\n`), capped at 4,096 bytes per line; split and pipelined packets are handled in a per-connection buffer.
-- `insert`, `save`, and `load` reply `OK\n` on success or `ERR <message>\n` on error.
-- `query <start> <end>` replies `RESULT <N>\n` followed by `N` lines of `<timestamp>: <value>\n`.
-- `stats` replies `Blocks: <B> Points: <P> CompressedBytes: <C>\n`; `quit` / `exit` replies `BYE\n` and closes the socket.
-- Connections are served by a bounded worker thread pool (`--max-clients`, default 16); excess connections receive `ERR max clients reached\n` and are closed.
+- Commands are newline-terminated (`\n` or `\r\n`), up to 4096 bytes per line. Split packets and pipelined commands in one packet are both buffered and handled per connection.
+- `insert`, `save`, and `load` return `OK\n` or `ERR <reason>\n`.
+- `query <start> <end>` returns `RESULT <N>\n` followed by `N` lines of `<ts>: <val>\n`.
+- `stats` returns `Blocks: <B> Points: <P> CompressedBytes: <C>\n`, and `quit` / `exit` returns `BYE\n` and closes the socket.
+- The server uses a fixed worker pool sized to `--max-clients` (default 16); extra connections get `ERR max clients reached\n` and are closed.
 
-## What Is Not Done / Limitations
+## Limitations
 
-- In-memory only: no write-ahead log (WAL), background compaction, or out-of-core storage.
-- Single unnamed time series per `NanoDB` instance (no multi-metric / tag indexing).
-- Range queries decompress matched blocks sequentially once `std::lower_bound` selects them.
-- No authentication, TLS, or retention policies on the TCP server.
-- No out-of-order ingestion buffer or merge-on-read; callers must supply non-decreasing timestamps.
+- In-memory only (no WAL, compaction, or disk-backed storage engine).
+- Stores a single time series per `NanoDB` instance (no metric names or tags).
+- Once `std::lower_bound` finds matching blocks, decompression within each block is sequential.
+- No auth, TLS, or retention policies on the TCP server.
+- No out-of-order write buffer; timestamps must be non-decreasing.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

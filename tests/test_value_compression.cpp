@@ -10,7 +10,7 @@
 #include "nanodb/value_decompressor.hpp"
 
 namespace {
-void expectExactBitwiseRoundTrip(const std::vector<double>& values) {
+void checkRoundTrip(const std::vector<double>& values) {
     BitWriter writer;
     ValueCompressor comp(writer);
     for (double v : values) comp.addValue(v);
@@ -24,7 +24,7 @@ void expectExactBitwiseRoundTrip(const std::vector<double>& values) {
             << "Mismatch at index " << i;
     }
 }
-}  // namespace
+}
 
 TEST(ValueCompressor, CompressesDuplicateValues) {
     BitWriter writer;
@@ -36,7 +36,7 @@ TEST(ValueCompressor, CompressesDuplicateValues) {
 
     writer.flush();
 
-    EXPECT_EQ(writer.getData().size(), 9u);  // 8 bytes for first value + 1 bit for each subsequent duplicate
+    EXPECT_EQ(writer.getData().size(), 9u);
 }
 
 TEST(ValueCompressor, CompressesChangingValues) {
@@ -49,49 +49,46 @@ TEST(ValueCompressor, CompressesChangingValues) {
 
     writer.flush();
 
-    EXPECT_LT(writer.getData().size(), 24u);  // Should be less than 3 full doubles (24 bytes)
+    EXPECT_LT(writer.getData().size(), 24u);
 }
 
 TEST(ValueCompressor, RoundTrip) {
     std::vector<double> values = {3.14, 3.1415, 3.14159, 2.71828, 2.7182818, 1.61803, 1.6180339};
-    expectExactBitwiseRoundTrip(values);
+    checkRoundTrip(values);
 }
 
-TEST(ValueCompressor, RegressionFaultA_Full64BitXorLength) {
-    // XOR = 0x8000000000000001 -> leading=0, trailing=0, len=64
+TEST(ValueCompressor, Full64BitXor) {
     std::vector<double> values = {
         std::bit_cast<double>(uint64_t{0x3ff0000000000000ULL}),
         std::bit_cast<double>(uint64_t{0xbff0000000000001ULL}),
         42.25,
     };
-    expectExactBitwiseRoundTrip(values);
+    checkRoundTrip(values);
 }
 
-TEST(ValueCompressor, RegressionFaultB_MoreThan31LeadingZeros) {
-    // 2.0 -> 2.0000000000000004 has XOR = 1 -> leading=63
+TEST(ValueCompressor, ManyLeadingZeros) {
     std::vector<double> values = {
         std::bit_cast<double>(uint64_t{0x3ff0000000000000ULL}),
         std::bit_cast<double>(uint64_t{0x4000000000000000ULL}),
         std::bit_cast<double>(uint64_t{0x4000000000000001ULL}),
         std::bit_cast<double>(uint64_t{0x4000000000000002ULL}),
     };
-    expectExactBitwiseRoundTrip(values);
+    checkRoundTrip(values);
 }
 
-TEST(ValueCompressor, RegressionFaultC_AdjacentDoublesFirstTransition) {
-    // First transition has 63 leading zeros; encoder & decoder must start with symmetric state
+TEST(ValueCompressor, AdjacentDoublesFirstStep) {
     std::vector<double> values = {
         std::bit_cast<double>(uint64_t{0x3ff0000000000000ULL}),
         std::bit_cast<double>(uint64_t{0x3ff0000000000001ULL}),
         std::bit_cast<double>(uint64_t{0x3ff0000000000002ULL}),
     };
-    expectExactBitwiseRoundTrip(values);
+    checkRoundTrip(values);
 }
 
-TEST(ValueDecompressor, RejectsReuseBeforeWindow) {
+TEST(ValueDecompressor, RejectsReuseWithoutWindow) {
     BitWriter writer;
     writer.writeBits(std::bit_cast<uint64_t>(1.0), 64);
-    writer.writeBits(0b10, 2);  // reuse-window path before any window exists
+    writer.writeBits(0b10, 2);
     writer.flush();
 
     BitReader reader(writer.getData());
@@ -100,12 +97,12 @@ TEST(ValueDecompressor, RejectsReuseBeforeWindow) {
     EXPECT_THROW(decomp.next(), std::runtime_error);
 }
 
-TEST(ValueDecompressor, RejectsImpossibleWindow) {
+TEST(ValueDecompressor, RejectsOutOfBoundsWindow) {
     BitWriter writer;
     writer.writeBits(std::bit_cast<uint64_t>(1.0), 64);
-    writer.writeBits(0b11, 2);   // new window
-    writer.writeBits(50, 6);     // leading = 50
-    writer.writeBits(20, 6);     // len = 20 -> leading + len = 70 > 64
+    writer.writeBits(0b11, 2);
+    writer.writeBits(50, 6);
+    writer.writeBits(20, 6);
     writer.flush();
 
     BitReader reader(writer.getData());

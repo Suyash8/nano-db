@@ -29,7 +29,7 @@ public:
           count_(0),
           closed_(false) {}
 
-    // Constructor for loading an immutable block from disk
+    // Constructor for loading from disk
     TimeSeriesBlock(int64_t start, int64_t end, size_t count, std::vector<uint8_t> data)
         : ts_compressor_(writer_),
           val_compressor_(writer_),
