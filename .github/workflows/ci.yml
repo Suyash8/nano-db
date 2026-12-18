@@ -19,21 +19,25 @@ jobs:
             cpp_compiler: g++
             build_type: Release
             cxx_flags: ""
+            check_install: true
           - name: Ubuntu Clang Release
             c_compiler: clang
             cpp_compiler: clang++
             build_type: Release
             cxx_flags: ""
+            check_install: false
           - name: Ubuntu GCC ASan+UBSan
             c_compiler: gcc
             cpp_compiler: g++
             build_type: Debug
             cxx_flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+            check_install: false
           - name: Ubuntu GCC TSan
             c_compiler: gcc
             cpp_compiler: g++
             build_type: Debug
             cxx_flags: "-fsanitize=thread -g -O1"
+            check_install: false
 
     steps:
       - uses: actions/checkout@v4
@@ -52,4 +56,21 @@ jobs:
       - name: Test
         run: |
           ctest --test-dir build --output-on-failure
-          test "$(ctest --test-dir build -N | grep -c 'Test #')" -gt 0
+          test "$(ctest --test-dir build -N | grep -cE 'Test[[:space:]]+#')" -gt 0
+
+      - name: Verify Install and External Consumer
+        if: ${{ matrix.check_install }}
+        run: |
+          cmake --install build --prefix /tmp/nanodb-install
+          mkdir -p /tmp/nanodb-consumer
+          cp examples/library_usage.cpp /tmp/nanodb-consumer/main.cpp
+          cat << 'EOF' > /tmp/nanodb-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.15)
+          project(nanodb_consumer LANGUAGES CXX)
+          find_package(nanodb REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE nanodb::nanodb)
+          EOF
+          cmake -S /tmp/nanodb-consumer -B /tmp/nanodb-consumer/build -DCMAKE_PREFIX_PATH=/tmp/nanodb-install
+          cmake --build /tmp/nanodb-consumer/build
+          /tmp/nanodb-consumer/build/consumer
